@@ -16,6 +16,8 @@
 package com.embabel.agent.spi.support.springai
 
 import com.embabel.chat.*
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.springframework.ai.content.Media
 import org.springframework.core.io.ByteArrayResource
 import org.springframework.util.MimeTypeUtils
@@ -24,6 +26,53 @@ import org.springframework.ai.chat.messages.Message as SpringAiMessage
 import org.springframework.ai.chat.messages.SystemMessage as SpringAiSystemMessage
 import org.springframework.ai.chat.messages.ToolResponseMessage
 import org.springframework.ai.chat.messages.UserMessage as SpringAiUserMessage
+
+/**
+ * ObjectMapper for JSON validation and wrapping.
+ * Lazily initialized to avoid overhead.
+ */
+private val objectMapper: ObjectMapper by lazy { jacksonObjectMapper() }
+
+/**
+ * Ensures content is valid JSON object for Google GenAI compatibility.
+ *
+ * Google Gemini's API requires tool responses (`FunctionResponse.response`) to be valid JSON objects.
+ * If the content is already a valid JSON object, it's returned as-is. Otherwise, it's wrapped in a JSON object
+ * with a "text" field.
+ *
+ * This handles cases where tools return:
+ * - Plain text: "Enabled 4 tools: ..." → {"text": "Enabled 4 tools: ..."}
+ * - JSON arrays: [1,2,3] → {"text": "[1,2,3]"}
+ * - JSON primitives: "hello", 123, true → {"text": "hello"}, {"text": "123"}, {"text": "true"}
+ * - Valid JSON objects: {"foo": "bar"} → {"foo": "bar"} (unchanged)
+ *
+ * @param content The tool response content
+ * @return Valid JSON object string
+ */
+private fun ensureValidJson(content: String): String {
+    if (content.isEmpty()) {
+        // Empty string wrapped as {"text": ""}
+        return """{"text":""}"""
+    }
+
+    // Try to parse as JSON to check if it's already a JSON object
+    return try {
+        val node = objectMapper.readTree(content)
+        if (node.isObject) {
+            // Already a JSON object - return as-is
+            content
+        } else {
+            // Valid JSON but not an object (array, string, number, boolean, null) - wrap it
+            val wrapped = mapOf("text" to content)
+            objectMapper.writeValueAsString(wrapped)
+        }
+    } catch (e: Exception) {
+        // Not valid JSON - wrap it in an object with "text" field
+        // Use objectMapper to properly escape the string
+        val wrapped = mapOf("text" to content)
+        objectMapper.writeValueAsString(wrapped)
+    }
+}
 
 /**
  * Convert one of our messages to a Spring AI message with multimodal support.
@@ -47,10 +96,12 @@ fun Message.toSpringAiMessage(): SpringAiMessage {
         }
 
         is ToolResultMessage -> {
+            // Ensure content is valid JSON for Google GenAI compatibility
+            val jsonContent = ensureValidJson(this.content)
             val toolResponse = ToolResponseMessage.ToolResponse(
                 this.toolCallId,
                 this.toolName,
-                this.content
+                jsonContent
             )
             ToolResponseMessage.builder().responses(listOf(toolResponse)).metadata(metadata).build()
         }

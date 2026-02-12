@@ -474,6 +474,8 @@ class MessageConversionTest {
                 objectMapper.readValue(responseData, Map::class.java)
             }
             assertThat(parsed).isNotNull()
+            // The plain text should be in the "text" field
+            assertThat(parsed["text"]).isEqualTo("2 results: HBNB Services - Technical Blockchain Advisor")
         }
 
         @Test
@@ -502,11 +504,12 @@ class MessageConversionTest {
         }
 
         @Test
-        fun `ToolResultMessage with empty string should be JSON-wrapped`() {
+        fun `ToolResultMessage with whitespace-only content should be JSON-wrapped`() {
+            // Whitespace-only content is still valid for ToolResultMessage
             val message = ToolResultMessage(
                 toolCallId = "call-4",
-                toolName = "empty_tool",
-                content = ""
+                toolName = "whitespace_tool",
+                content = "   "
             )
 
             val springAiMessage = message.toSpringAiMessage()
@@ -515,12 +518,13 @@ class MessageConversionTest {
             val toolResponseMessage = springAiMessage as ToolResponseMessage
             val response = toolResponseMessage.responses[0]
 
-            // Empty string should be wrapped as valid JSON
+            // Whitespace should be wrapped as valid JSON
             val responseData = response.responseData()
             val objectMapper = com.fasterxml.jackson.databind.ObjectMapper()
-            org.junit.jupiter.api.assertDoesNotThrow {
+            val parsed = org.junit.jupiter.api.assertDoesNotThrow {
                 objectMapper.readValue(responseData, Map::class.java)
             }
+            assertThat(parsed["text"]).isEqualTo("   ")
         }
     }
 
