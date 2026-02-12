@@ -407,6 +407,124 @@ class MessageConversionTest {
     }
 
     /**
+     * Tests for issue #1391: Google GenAI requires tool responses to be valid JSON.
+     *
+     * This covers:
+     * - MatryoshkaTool returns plain text like "Enabled 4 tools: ..."
+     * - RAG/search tools return plain text results
+     * - Google GenAI's parseJsonToMap() crashes on non-JSON content
+     *
+     * See: https://github.com/embabel/embabel-agent/issues/1391
+     */
+    @Nested
+    inner class GoogleGenAiToolResponseTests {
+
+        @Test
+        fun `ToolResultMessage with plain text should be JSON-wrapped for Google GenAI`() {
+            // MatryoshkaTool returns plain text like "Enabled 4 tools: sources_vectorSearch, ..."
+            val message = ToolResultMessage(
+                toolCallId = "call-1",
+                toolName = "sources",
+                content = "Enabled 4 tools: sources_vectorSearch, sources_textSearch, sources_broadenChunk, sources_zoomOut"
+            )
+
+            val springAiMessage = message.toSpringAiMessage()
+
+            assertThat(springAiMessage).isInstanceOf(ToolResponseMessage::class.java)
+            val toolResponseMessage = springAiMessage as ToolResponseMessage
+            assertThat(toolResponseMessage.responses).hasSize(1)
+            val response = toolResponseMessage.responses[0]
+            assertThat(response.id()).isEqualTo("call-1")
+            assertThat(response.name()).isEqualTo("sources")
+
+            // The responseData should be valid JSON
+            val responseData = response.responseData()
+            assertThat(responseData).isNotNull()
+
+            // Should be parseable as JSON
+            val objectMapper = com.fasterxml.jackson.databind.ObjectMapper()
+            val parsed = org.junit.jupiter.api.assertDoesNotThrow {
+                objectMapper.readValue(responseData, Map::class.java)
+            }
+            assertThat(parsed).isNotNull()
+
+            // Should contain the original text in a "text" or "content" field
+            assertThat(parsed["text"] ?: parsed["content"]).isNotNull()
+        }
+
+        @Test
+        fun `ToolResultMessage with RAG search results should be JSON-wrapped`() {
+            // RAG tools return plain text like "2 results: HBNB Services..."
+            val message = ToolResultMessage(
+                toolCallId = "call-2",
+                toolName = "sources_vectorSearch",
+                content = "2 results: HBNB Services - Technical Blockchain Advisor"
+            )
+
+            val springAiMessage = message.toSpringAiMessage()
+
+            assertThat(springAiMessage).isInstanceOf(ToolResponseMessage::class.java)
+            val toolResponseMessage = springAiMessage as ToolResponseMessage
+            val response = toolResponseMessage.responses[0]
+
+            // The responseData should be valid JSON
+            val responseData = response.responseData()
+            val objectMapper = com.fasterxml.jackson.databind.ObjectMapper()
+            val parsed = org.junit.jupiter.api.assertDoesNotThrow {
+                objectMapper.readValue(responseData, Map::class.java)
+            }
+            assertThat(parsed).isNotNull()
+        }
+
+        @Test
+        fun `ToolResultMessage with already valid JSON should remain unchanged`() {
+            // Tools that already return JSON should not be double-wrapped
+            val message = ToolResultMessage(
+                toolCallId = "call-3",
+                toolName = "get_weather",
+                content = """{"temperature": 72, "condition": "sunny"}"""
+            )
+
+            val springAiMessage = message.toSpringAiMessage()
+
+            assertThat(springAiMessage).isInstanceOf(ToolResponseMessage::class.java)
+            val toolResponseMessage = springAiMessage as ToolResponseMessage
+            val response = toolResponseMessage.responses[0]
+
+            val responseData = response.responseData()
+            assertThat(responseData).isEqualTo("""{"temperature": 72, "condition": "sunny"}""")
+
+            // Should still be valid JSON
+            val objectMapper = com.fasterxml.jackson.databind.ObjectMapper()
+            val parsed = objectMapper.readValue(responseData, Map::class.java)
+            assertThat(parsed["temperature"]).isEqualTo(72)
+            assertThat(parsed["condition"]).isEqualTo("sunny")
+        }
+
+        @Test
+        fun `ToolResultMessage with empty string should be JSON-wrapped`() {
+            val message = ToolResultMessage(
+                toolCallId = "call-4",
+                toolName = "empty_tool",
+                content = ""
+            )
+
+            val springAiMessage = message.toSpringAiMessage()
+
+            assertThat(springAiMessage).isInstanceOf(ToolResponseMessage::class.java)
+            val toolResponseMessage = springAiMessage as ToolResponseMessage
+            val response = toolResponseMessage.responses[0]
+
+            // Empty string should be wrapped as valid JSON
+            val responseData = response.responseData()
+            val objectMapper = com.fasterxml.jackson.databind.ObjectMapper()
+            org.junit.jupiter.api.assertDoesNotThrow {
+                objectMapper.readValue(responseData, Map::class.java)
+            }
+        }
+    }
+
+    /**
      * Tests for provider-specific behavior where tool call responses may have empty/null text content.
      *
      * This covers:
